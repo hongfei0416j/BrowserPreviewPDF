@@ -134,6 +134,17 @@ BrowserPreviewPDF/
 
 ## 🔄 版本历史
 
+### v1.3.9
+- **[style]** 「复制链接」按钮移到面板头部最左侧，方便点击
+
+### v1.3.8
+- **[style]** 预览面板与链接的水平间距 24px → 56px，避免遮挡下一个链接
+
+### v1.3.7
+- **[fix]** TIFF 一直报 `The function TIFFOpen returns NULL`：`chrome.runtime.sendMessage` 用 JSON 序列化，ArrayBuffer 会变成 `{}`，改为 background 返回 base64 再还原字节
+- **[feat]** TIFF 链接返回的其实是 PNG/JPEG/GIF/BMP/PDF/网页时自动识别并正确渲染，错误提示可定位原因
+- **[feat]** background fetch 改用 `credentials: 'include'`，支持需要登录 Cookie 的内网文件服务器
+
 ### v1.3.6
 - **[fix]** 竞态条件：快速扫链接不再秒开秒关
 - `showPopup` 开头清 `graceClosePending`

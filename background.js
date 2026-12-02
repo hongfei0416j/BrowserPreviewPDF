@@ -121,13 +121,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // --- 跨域 fetch + Base64（最安全，100% 能过 MV3 消息传递）---
-  // 用于 PDF 生成 Blob URL，绕开 X-Frame-Options: DENY
+  // chrome.runtime.sendMessage 走 JSON 序列化，ArrayBuffer 会丢，所以统一用 base64
+  // credentials: 'include' 让内网文件服务器能带上登录 Cookie
   if (message.type === 'PHP_FETCH_BASE64') {
     const url = message.url;
     if (!url) { sendResponse({ ok: false, error: 'missing url' }); return; }
     (async () => {
       try {
-        const res = await fetch(url, { credentials: 'omit' });
+        const res = await fetch(url, { credentials: 'include' });
         if (!res.ok) { sendResponse({ ok: false, error: 'HTTP ' + res.status }); return; }
 
         // 检查并缓存 X-Frame-Options
@@ -140,29 +141,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const base64 = abToBase64(buf);
         const contentType = headersObj['content-type'] || 'application/octet-stream';
         sendResponse({ ok: true, base64, contentType, size: buf.byteLength });
-      } catch (err) {
-        sendResponse({ ok: false, error: err.message || String(err) });
-      }
-    })();
-    return true;
-  }
-
-  // --- 跨域 fetch 代理（返回 ArrayBuffer，供 TIFF 使用） ---
-  if (message.type === 'PHP_FETCH') {
-    const url = message.url;
-    if (!url) { sendResponse({ ok: false, error: 'missing url' }); return; }
-    (async () => {
-      try {
-        const res = await fetch(url, { credentials: 'omit' });
-        if (!res.ok) { sendResponse({ ok: false, error: 'HTTP ' + res.status }); return; }
-
-        const headersObj = {};
-        for (const [k, v] of res.headers.entries()) headersObj[k] = v;
-        const host = extractHost(url);
-        if (host) checkAndCacheXFrame(host, headersObj);
-
-        const buf = await res.arrayBuffer();
-        sendResponse({ ok: true, arrayBuffer: buf, headers: headersObj, status: res.status });
       } catch (err) {
         sendResponse({ ok: false, error: err.message || String(err) });
       }

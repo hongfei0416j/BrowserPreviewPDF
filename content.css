@@ -238,6 +238,15 @@
   min-height: 0;
 }
 
+/* 后端实际返回 PNG/JPEG 等普通图片时直接展示 */
+.php-tiff-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  object-fit: contain;
+}
+
 .php-tiff-nav {
   display: flex;
   align-items: center;

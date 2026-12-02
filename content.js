@@ -1,7 +1,7 @@
 /**
  * PDF & TIFF Hover Preview - Content Script
  * 鼠标悬停 PDF / TIFF 链接时弹出预览窗口
- * v1.3.2 - 极速加载：X-Frame-Options 域名缓存 + 预 fetch + 800ms 快速降级
+ * v1.3.9 - 复制链接按钮移到面板头部最左侧，方便点击
  */
 
 (function () {
@@ -17,7 +17,7 @@
     PDF_TYPE_REGEX: /\.pdf(\?|#|$)/i,
     TIFF_TYPE_REGEX: /\.tiff?(\?|#|$)/i,
     MAX_IFRAME_LOAD_TIME: 8000,
-    TIFF_FETCH_TIMEOUT: 10000,
+    TIFF_FETCH_TIMEOUT: 30000,
   };
 
   const TAG = '[PHPv1.3]';
@@ -362,6 +362,11 @@
     const header = document.createElement('div');
     header.className = 'php-header';
 
+    // 左侧操作区：复制链接放最左边，鼠标一进来就能点到
+    const leftActions = document.createElement('div');
+    leftActions.className = 'php-actions php-actions-left';
+    header.appendChild(leftActions);
+
     const title = document.createElement('div');
     title.className = 'php-title';
     title.textContent = extractFileName(url);
@@ -384,7 +389,7 @@
       e.stopPropagation();
       copyToClipboard(url, copyBtn);
     });
-    actions.appendChild(copyBtn);
+    leftActions.appendChild(copyBtn);
 
     const openBtn = document.createElement('button');
     openBtn.className = 'php-btn php-btn-open';
@@ -473,7 +478,7 @@
   async function smartFetch(url) {
     // 第一次：直接 fetch（同域页面零延迟）
     try {
-      const res = await fetch(url, { credentials: 'omit' });
+      const res = await fetch(url);
       if (!res.ok) {
         // HTTP 错误也降级到代理试试
         console.log(TAG, '直接 fetch HTTP ' + res.status + ', 降级到 background 代理');
@@ -486,13 +491,15 @@
     }
 
     // 降级：通过 background service worker 代理
+    // 注意：chrome.runtime.sendMessage 用 JSON 序列化，ArrayBuffer 传过来会变成空对象！
+    // 所以必须让 background 返回 base64 字符串，这里再还原成字节
     try {
       const resp = await new Promise((resolve, reject) => {
         if (!chrome || !chrome.runtime || !chrome.runtime.sendMessage) {
           reject(new Error('chrome.runtime 不可用'));
           return;
         }
-        chrome.runtime.sendMessage({ type: 'PHP_FETCH', url }, (res) => {
+        chrome.runtime.sendMessage({ type: 'PHP_FETCH_BASE64', url }, (res) => {
           if (chrome.runtime.lastError) {
             reject(new Error(chrome.runtime.lastError.message));
           } else {
@@ -501,9 +508,10 @@
         });
       });
 
-      if (resp && resp.ok && resp.arrayBuffer) {
-        console.log(TAG, 'background 代理 fetch 成功, size=', resp.arrayBuffer.byteLength, 'B');
-        return { ok: true, buffer: resp.arrayBuffer, source: 'background' };
+      if (resp && resp.ok && resp.base64) {
+        const bytes = b64ToUint8Array(resp.base64);
+        console.log(TAG, 'background 代理 fetch 成功, size=', bytes.length, 'B, type=', resp.contentType);
+        return { ok: true, buffer: bytes, source: 'background', contentType: resp.contentType };
       } else {
         throw new Error(resp && resp.error ? resp.error : 'background fetch 失败');
       }
@@ -695,6 +703,53 @@
   }
 
   // ============ TIFF ============
+  // 检查文件头，识别真实内容类型
+  // （服务器有时会把 .tif 请求返回成网页/PNG/JPEG，或返回登录页）
+  function sniffKind(bytes) {
+    if (!bytes || bytes.length < 4) return 'empty';
+    const b = bytes;
+    if (b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2A && b[3] === 0x00) return 'tiff';      // II*\0
+    if (b[0] === 0x4D && b[1] === 0x4D && b[2] === 0x00 && b[3] === 0x2A) return 'tiff';      // MM\0*
+    if (b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2B && b[3] === 0x00) return 'bigtiff';   // BigTIFF LE
+    if (b[0] === 0x4D && b[1] === 0x4D && b[2] === 0x00 && b[3] === 0x2B) return 'bigtiff';   // BigTIFF BE
+    if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'pdf';       // %PDF
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'png';
+    if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpeg';
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'gif';
+    if (b[0] === 0x42 && b[1] === 0x4D) return 'bmp';
+    if (b[0] === 0x3C) return 'html';
+    return 'unknown';
+  }
+
+  function hexHead(bytes, n) {
+    n = n || 8;
+    let s = '';
+    for (let i = 0; i < Math.min(n, bytes.length); i++) {
+      s += bytes[i].toString(16).padStart(2, '0') + ' ';
+    }
+    return s.trim();
+  }
+
+  // 后端返回的其实是浏览器能直接显示的图片（PNG/JPEG/GIF/BMP）→ 直接画出来
+  function showBlobImage(body, loadingEl, bytes, kind) {
+    const mimeMap = { png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mimeMap[kind] || 'application/octet-stream' }));
+    const wrap = document.createElement('div');
+    wrap.className = 'php-tiff-stage';
+    wrap.style.padding = '10px';
+    wrap.style.boxSizing = 'border-box';
+    const img = document.createElement('img');
+    img.className = 'php-tiff-img';
+    img.src = blobUrl;
+    img.style.display = 'none';
+    img.onload = () => {
+      loadingEl.remove();
+      img.style.display = 'block';
+    };
+    wrap.appendChild(img);
+    body.appendChild(wrap);
+  }
+
   function renderTiff(body, url) {
     const loading = document.createElement('div');
     loading.className = 'php-loading';
@@ -731,9 +786,43 @@
         if (settled) return;
         onSettled();
 
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+
+        // 下载到的其实不是 TIFF 时，先把真实内容识别出来，别直接报解码失败
+        const kind = sniffKind(bytes);
+        console.log(TAG, 'TIFF 链接实际内容类型:', kind, 'size=', bytes.length, 'B, head=', hexHead(bytes));
+
+        if (kind === 'png' || kind === 'jpeg' || kind === 'gif' || kind === 'bmp') {
+          container.remove();
+          showBlobImage(body, loading, bytes, kind);
+          return;
+        }
+        if (kind === 'pdf') {
+          container.remove();
+          const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+          const ifr = document.createElement('iframe');
+          ifr.className = 'php-iframe';
+          ifr.src = blobUrl;
+          loading.remove();
+          body.appendChild(ifr);
+          return;
+        }
+        if (kind === 'html') {
+          container.remove();
+          loading.innerHTML = errorHtml('服务器返回的是网页而不是图片（可能需要先登录该文件服务器）', url);
+          return;
+        }
+        if (kind !== 'tiff' && kind !== 'bigtiff') {
+          container.remove();
+          loading.innerHTML = errorHtml(
+            '文件不是 TIFF（大小 ' + bytes.length + ' 字节，前 8 字节: ' + hexHead(bytes) + '）', url
+          );
+          return;
+        }
+
         let tiff = null;
         try {
-          tiff = new window.Tiff({ buffer: buffer });
+          tiff = new window.Tiff({ buffer: bytes });
           const count = tiff.countDirectory || 1;
 
           const canvasHost = document.createElement('div');
@@ -814,7 +903,11 @@
           }
         } catch (err) {
           console.warn(TAG, 'TIFF decode failed:', err);
-          loading.innerHTML = errorHtml('TIFF 解码失败：' + (err.message || '未知错误'), url);
+          let msg = err && err.message ? err.message : '未知错误';
+          if (msg.indexOf('TIFFOpen') !== -1) {
+            msg = '文件头无法识别（可能采用了不支持的压缩方式，或文件被截断/损坏）';
+          }
+          loading.innerHTML = errorHtml('TIFF 解码失败：' + msg, url);
         }
       })
       .catch((err) => {
@@ -841,7 +934,8 @@
     const vh = window.innerHeight;
     const W = CONFIG.POPUP_WIDTH;
     const H = CONFIG.POPUP_HEIGHT;
-    const GAP = 24;
+    const GAP = 24;        // 面板与视口边缘的最小距离
+    const ANCHOR_GAP = 56; // 面板与链接之间的水平距离（离远点，避免遮住下一个链接）
 
     panel.style.width = W + 'px';
     panel.style.height = H + 'px';
@@ -852,11 +946,11 @@
       const ar = options && options.anchorRect;
       if (ar && typeof ar.left === 'number' && ar.right !== undefined) {
         // 尝试放在链接右侧（右边有空间就右边，没空间就左边）
-        let left = ar.right + GAP;
+        let left = ar.right + ANCHOR_GAP;
         let top = ar.top;
         // 右边空间不够？放左边
         if (left + W > vw - GAP) {
-          left = ar.left - W - GAP;
+          left = ar.left - W - ANCHOR_GAP;
           if (left < GAP) left = GAP;
         }
         // 垂直边界保护
@@ -872,11 +966,11 @@
     }
 
     const rect = anchorEl.getBoundingClientRect();
-    let left = rect.right + GAP;
+    let left = rect.right + ANCHOR_GAP;
     let top = rect.top;
 
     if (left + W > vw - GAP) {
-      left = rect.left - W - GAP;
+      left = rect.left - W - ANCHOR_GAP;
       if (left < GAP) {
         left = Math.max(GAP, vw - W - GAP);
       }
