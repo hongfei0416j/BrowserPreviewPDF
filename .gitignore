@@ -1,0 +1,15 @@
+# Test artifacts
+test-page.html
+test-image.tif
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Node (optional local testing)
+node_modules/
+npm-debug.log*
